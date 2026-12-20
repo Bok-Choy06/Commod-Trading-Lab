@@ -76,6 +76,8 @@ MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun",
           "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
 
 
+# SingStat blocks Python's default "python-requests" ID with a 403, so its calls
+# send a browser ID. Other sites (e.g. FRED) dislike that, so only SingStat uses it.
 BROWSER_HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
                   "(KHTML, like Gecko) Chrome/131.0 Safari/537.36",
