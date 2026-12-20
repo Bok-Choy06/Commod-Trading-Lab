@@ -6,6 +6,7 @@ Sources (all free):
   EIA            US distillate stocks, demand, exports (weekly)
   data.gov.sg    Singapore bunker sales, Changi flights, sea cargo (monthly)
   SingStat       Singapore diesel / jet / fuel oil trade in tonnes, by country (monthly)
+  JODI           Asian + Middle East refinery runs, diesel/jet output, exports, demand, stocks (monthly)
   Kalshi         Fed decision odds (snapshot, appended each run)
   Polymarket     Fed decision odds (snapshot, appended each run)
 
@@ -223,6 +224,67 @@ def get_sg_trade(start_year=int(START[:4])):
         ["Date", "hs8", "tradeType", "market"])
 
 
+# ---------------------------------------------------------------- JODI
+JODI_COUNTRIES = {         # who supplies / consumes Asian middle distillates
+    "CN": "China", "JP": "Japan", "KR": "Korea", "IN": "India", "SG": "Singapore",
+    "MY": "Malaysia", "TH": "Thailand", "ID": "Indonesia", "AU": "Australia",
+    "SA": "Saudi Arabia", "AE": "UAE", "KW": "Kuwait", "US": "United States",
+}
+JODI_SERIES = {            # (file, product, flow) -> column name
+    ("primary", "CRUDEOIL", "REFINOBS"): "crude_runs",
+    ("secondary", "GASDIES", "REFGROUT"): "diesel_output",
+    ("secondary", "GASDIES", "TOTEXPSB"): "diesel_exports",
+    ("secondary", "GASDIES", "TOTIMPSB"): "diesel_imports",
+    ("secondary", "GASDIES", "TOTDEMO"): "diesel_demand",
+    ("secondary", "GASDIES", "CLOSTLV"): "diesel_stocks",
+    ("secondary", "JETKERO", "REFGROUT"): "jet_output",
+    ("secondary", "JETKERO", "TOTEXPSB"): "jet_exports",
+    ("secondary", "JETKERO", "TOTDEMO"): "jet_demand",
+}
+JODI_BASE = "https://www.jodidata.org/_resources/files/downloads/oil-data/annual-csv"
+
+
+def _jodi_year(kind, year):
+    """One JODI annual CSV. The current year's file has a different name."""
+    for name in (f"{year}.csv", f"{kind}year{year}.csv"):
+        r = requests.get(f"{JODI_BASE}/{kind}/{name}", timeout=180)
+        if r.status_code == 404:
+            continue
+        r.raise_for_status()
+        from io import StringIO
+        df = pd.read_csv(StringIO(r.text), dtype=str)
+        df.columns = [c.strip().upper() for c in df.columns]
+        return df
+    return pd.DataFrame()
+
+
+def get_jodi(start_year=int(START[:4])):
+    """Monthly kb/d (flows) and kbbl (stocks) for JODI_COUNTRIES, long format."""
+    frames = []
+    for kind in ("primary", "secondary"):
+        wanted = {(p, f) for (k, p, f) in JODI_SERIES if k == kind}
+        for year in range(start_year, date.today().year + 1):
+            df = _jodi_year(kind, year)
+            if df.empty:
+                continue
+            df = df[df["REF_AREA"].isin(JODI_COUNTRIES)
+                    & df[["ENERGY_PRODUCT", "FLOW_BREAKDOWN"]].apply(tuple, axis=1).isin(wanted)
+                    & df["UNIT_MEASURE"].isin(["KBD", "KBBL"])]
+            df["series"] = [JODI_SERIES[(kind, p, f)] for p, f in zip(df["ENERGY_PRODUCT"], df["FLOW_BREAKDOWN"])]
+            frames.append(df)
+        print(f"  JODI {kind} done")
+    out = pd.concat(frames)
+    out["Date"] = pd.to_datetime(out["TIME_PERIOD"], format="%Y-%m")
+    out["country"] = out["REF_AREA"].map(JODI_COUNTRIES)
+    out["value"] = pd.to_numeric(out["OBS_VALUE"], errors="coerce")
+    # Stocks come in kbbl; flows in kb/d. Keep one unit per series.
+    out = out[(out["series"].str.endswith("stocks") & (out["UNIT_MEASURE"] == "KBBL"))
+              | (~out["series"].str.endswith("stocks") & (out["UNIT_MEASURE"] == "KBD"))]
+    return (out[["Date", "country", "series", "UNIT_MEASURE", "value"]]
+            .rename(columns={"UNIT_MEASURE": "unit"})
+            .sort_values(["series", "country", "Date"]))
+
+
 # ---------------------------------------------------------------- Fed odds
 def get_kalshi():
     """Open Kalshi Fed decision markets. Price = implied probability."""
@@ -292,6 +354,7 @@ if __name__ == "__main__":
     run("SG sea cargo", lambda: wide_to_long(get_datagov(DATAGOV["sg_sea_cargo_monthly"])).to_csv(out("sg_sea_cargo_monthly.csv")))
     run("Kalshi Fed odds", lambda: append_snapshot(get_kalshi(), out("fed_odds_kalshi.csv")))
     run("Polymarket Fed odds", lambda: append_snapshot(get_polymarket(), out("fed_odds_polymarket.csv")))
+    run("JODI Asia supply & demand (slow, ~3 min)", lambda: get_jodi().to_csv(out("jodi_asia_monthly.csv"), index=False))
     run("SG trade flows (slow, ~2 min)", lambda: get_sg_trade().to_csv(out("sg_trade_distillates_monthly.csv"), index=False))
 
     print(f"Done. Files are in {DATA_DIR}")
